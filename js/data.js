@@ -1,6 +1,39 @@
 window.GiaPha = window.GiaPha || {};
 
 window.GiaPha.dataModule = {
+  STORAGE_KEY: 'gia-pha-custom-data',
+
+  // Dữ liệu hợp lệ: có mảng people (ít nhất 1 người) và mảng relationships
+  isValidData: function(d) {
+    return !!(d && Array.isArray(d.people) && d.people.length > 0 && Array.isArray(d.relationships));
+  },
+
+  // Lưu dữ liệu hiện tại vào máy. Trả về true nếu lưu được, false nếu lỗi (đã báo cho người dùng).
+  save: function() {
+    const data = window.GiaPha.data;
+    if (!data) return false;
+    data.savedAt = new Date().toISOString();
+    try {
+      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(data));
+      return true;
+    } catch (err) {
+      console.error('Lỗi lưu localStorage:', err);
+      alert('❌ KHÔNG LƯU ĐƯỢC vào bộ nhớ trình duyệt (có thể đã đầy, thường do ảnh quá nhiều).\n\n' +
+            'Thay đổi vẫn còn trên màn hình nhưng sẽ MẤT khi tải lại trang.\n' +
+            'Hãy bấm "Tải file data.json" ngay để sao lưu.');
+      return false;
+    }
+  },
+
+  // Thay toàn bộ dữ liệu bằng file nhập vào (đã kiểm tra hợp lệ trước)
+  replaceData: function(newData) {
+    if (!this.isValidData(newData)) return false;
+    window.GiaPha.data = newData;
+    window.GiaPha.peopleMap = new Map();
+    newData.people.forEach(p => window.GiaPha.peopleMap.set(p.id, p));
+    return this.save();
+  },
+
   load: function() {
     return fetch('./data/data.json')
       .then(r => {
@@ -27,19 +60,27 @@ window.GiaPha.dataModule = {
           xhr.send();
         });
       })
+      .catch(err => {
+        // Không tải được data.json: vẫn mở được nếu máy đã có bản lưu
+        console.warn('Không tải được data.json:', err);
+        return null;
+      })
       .then(data => {
-        // Kiểm tra xem có dữ liệu tùy chỉnh lưu trong localStorage không
+        // Ưu tiên bản đã lưu trên máy (localStorage) nếu có và hợp lệ.
+        // Trước đây chỉ dùng bản lưu khi số người >= data.json, nên xoá bớt người là bị bỏ qua.
         try {
-          const savedDataStr = localStorage.getItem('gia-pha-custom-data');
+          const savedDataStr = localStorage.getItem(window.GiaPha.dataModule.STORAGE_KEY);
           if (savedDataStr) {
             const savedData = JSON.parse(savedDataStr);
-            if (savedData && savedData.people && savedData.people.length >= data.people.length) {
+            if (window.GiaPha.dataModule.isValidData(savedData)) {
               data = savedData;
             }
           }
         } catch (e) {
           console.warn('Không thể đọc localStorage:', e);
         }
+
+        if (!data) throw new Error('Không thể tải dữ liệu');
 
         window.GiaPha.data = data;
         window.GiaPha.peopleMap = new Map();
