@@ -7,7 +7,8 @@ window.GiaPha = window.GiaPha || {};
 window.GiaPha.memberEditorModule = (function () {
   let modal, openBtn, closeBtn, form, saveBtn, downloadBtn;
   let avatarFileInput, avatarUrlInput, avatarPreviewContainer, avatarPreviewImg;
-  let fatherSelect, generationSelect;
+  let fatherSelect, motherSelect, generationSelect;
+  const MAX_GENERATION = 30;
 
   function init() {
     modal = document.getElementById('member-editor-modal');
@@ -23,6 +24,8 @@ window.GiaPha.memberEditorModule = (function () {
     avatarPreviewImg = document.getElementById('avatar-preview-img');
     fatherSelect = document.getElementById('field-father-id');
     generationSelect = document.getElementById('field-generation');
+    motherSelect = document.getElementById('field-mother-id');
+    ensureGenerationOptions(MAX_GENERATION);
 
     const spouseSelect = document.getElementById('field-spouse-id');
 
@@ -40,6 +43,17 @@ window.GiaPha.memberEditorModule = (function () {
     if (fatherSelect) {
       fatherSelect.addEventListener('change', handleFatherChange);
     }
+    if (motherSelect) {
+      motherSelect.addEventListener('change', handleFatherChange);
+    }
+
+    // Nhập file data.json (khôi phục bản sao lưu / chuyển sang máy khác)
+    const importBtn = document.getElementById('btn-import-json');
+    const importInput = document.getElementById('field-import-json');
+    if (importBtn && importInput) {
+      importBtn.addEventListener('click', () => importInput.click());
+      importInput.addEventListener('change', handleImportJSON);
+    }
 
     // Tự động đồng bộ thế hệ khi chọn Vợ / Chồng
     if (spouseSelect) {
@@ -56,15 +70,29 @@ window.GiaPha.memberEditorModule = (function () {
     }
   }
 
+  // Thêm option "Đời N" cho select thế hệ nếu còn thiếu (form gốc chỉ có đến Đời 6)
+  function ensureGenerationOptions(maxGen) {
+    if (!generationSelect) return;
+    const existing = new Set(Array.from(generationSelect.options).map(o => o.value));
+    for (let g = 1; g <= maxGen; g++) {
+      if (!existing.has(String(g))) {
+        const opt = document.createElement('option');
+        opt.value = String(g);
+        opt.textContent = `Đời ${g}`;
+        generationSelect.appendChild(opt);
+      }
+    }
+  }
+
   function handleFatherChange() {
-    if (!fatherSelect || !generationSelect) return;
-    const parentId = fatherSelect.value;
+    if (!generationSelect) return;
+    const parentId = (fatherSelect && fatherSelect.value) || (motherSelect && motherSelect.value);
     if (parentId && window.GiaPha.dataModule) {
       const parent = window.GiaPha.dataModule.getPerson(parentId);
       if (parent && parent.generation) {
         // Con thì luôn luôn bằng thế hệ của Cha + 1
-        const childGen = String(parent.generation + 1);
-        generationSelect.value = childGen;
+        ensureGenerationOptions(parent.generation + 1);
+        generationSelect.value = String(parent.generation + 1);
       }
     }
   }
@@ -73,7 +101,8 @@ window.GiaPha.memberEditorModule = (function () {
     const spouseSel = document.getElementById('field-spouse-id');
     if (!spouseSel || !generationSelect) return;
     const spouseId = spouseSel.value;
-    if (spouseId && window.GiaPha.dataModule && (!fatherSelect || !fatherSelect.value)) {
+    const hasParent = (fatherSelect && fatherSelect.value) || (motherSelect && motherSelect.value);
+    if (spouseId && window.GiaPha.dataModule && !hasParent) {
       const spouse = window.GiaPha.dataModule.getPerson(spouseId);
       if (spouse && spouse.generation) {
         // Vợ/Chồng cùng thế hệ với người hôn phối
@@ -82,52 +111,70 @@ window.GiaPha.memberEditorModule = (function () {
     }
   }
 
+  // Thu nhỏ ảnh trước khi lưu (tối đa 320px, JPEG) để không làm đầy bộ nhớ trình duyệt
+  const AVATAR_MAX_SIZE = 320;
+
   function handleAvatarUpload(e) {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
-    // Giới hạn kích thước ảnh 3MB
-    if (file.size > 3 * 1024 * 1024) {
-      alert('Vui lòng chọn ảnh dung lượng dưới 3MB để đảm bảo hiệu năng!');
+    if (file.size > 15 * 1024 * 1024) {
+      alert('Ảnh quá lớn (trên 15MB). Vui lòng chọn ảnh khác.');
       return;
     }
 
     const reader = new FileReader();
     reader.onload = function (event) {
-      const base64Url = event.target.result;
-      if (avatarUrlInput) avatarUrlInput.value = base64Url;
-      if (avatarPreviewImg) avatarPreviewImg.src = base64Url;
-      if (avatarPreviewContainer) avatarPreviewContainer.style.display = 'block';
+      const img = new Image();
+      img.onload = function () {
+        const scale = Math.min(1, AVATAR_MAX_SIZE / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        setAvatar(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = function () {
+        alert('Không đọc được ảnh này. Vui lòng chọn ảnh JPG hoặc PNG.');
+      };
+      img.src = event.target.result;
     };
     reader.readAsDataURL(file);
   }
 
-  function populateDropdowns(selectedFatherId = null, selectedSpouseId = null) {
-    const fatherSel = document.getElementById('field-father-id');
-    const spouseSel = document.getElementById('field-spouse-id');
-    const people = (window.GiaPha.data && window.GiaPha.data.people) || [];
+  function setAvatar(dataUrl) {
+    if (avatarUrlInput) avatarUrlInput.value = dataUrl;
+    if (avatarPreviewImg) avatarPreviewImg.src = dataUrl;
+    if (avatarPreviewContainer) avatarPreviewContainer.style.display = 'block';
+  }
 
-    if (fatherSel) {
-      fatherSel.innerHTML = '<option value="">-- Không chọn (Thế hệ đầu / Chưa rõ) --</option>';
-      people.forEach((p) => {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.textContent = `[Đời ${p.generation || '?'}] ${p.fullName} (${p.gender === 'male' ? 'Nam' : 'Nữ'})`;
-        if (p.id === selectedFatherId) opt.selected = true;
-        fatherSel.appendChild(opt);
-      });
-    }
+  function fillSelect(sel, emptyLabel, people, selectedId, labelFn) {
+    if (!sel) return;
+    sel.innerHTML = '';
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = emptyLabel;
+    sel.appendChild(empty);
+    people.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = labelFn(p);
+      if (p.id === selectedId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
 
-    if (spouseSel) {
-      spouseSel.innerHTML = '<option value="">-- Không có / Chưa kết hôn --</option>';
-      people.forEach((p) => {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.textContent = `[Đời ${p.generation || '?'}] ${p.fullName}`;
-        if (p.id === selectedSpouseId) opt.selected = true;
-        spouseSel.appendChild(opt);
-      });
-    }
+  // excludeId: không cho chọn chính mình làm cha/mẹ/vợ chồng
+  function populateDropdowns(selectedFatherId = null, selectedMotherId = null, selectedSpouseId = null, excludeId = null) {
+    const people = ((window.GiaPha.data && window.GiaPha.data.people) || []).filter(p => p.id !== excludeId);
+    const label = (p) => `[Đời ${p.generation || '?'}] ${p.fullName}`;
+
+    fillSelect(document.getElementById('field-father-id'), '-- Không chọn (Thế hệ đầu / Chưa rõ) --',
+      people.filter(p => p.gender !== 'female' || p.id === selectedFatherId), selectedFatherId, label);
+    fillSelect(document.getElementById('field-mother-id'), '-- Không chọn / Chưa rõ --',
+      people.filter(p => p.gender === 'female' || p.id === selectedMotherId), selectedMotherId, label);
+    fillSelect(document.getElementById('field-spouse-id'), '-- Không có / Chưa kết hôn --',
+      people, selectedSpouseId, label);
   }
 
   function openNew() {
@@ -203,17 +250,50 @@ window.GiaPha.memberEditorModule = (function () {
     const burialLocation = document.getElementById('field-burial-location').value.trim();
     const mapsUrl = document.getElementById('field-maps-url').value.trim();
     const biography = document.getElementById('field-biography').value.trim();
-    const parentId = document.getElementById('field-father-id').value;
-    const spouseId = document.getElementById('field-spouse-id').value;
+    const fatherId = document.getElementById('field-father-id').value || null;
+    const motherEl = document.getElementById('field-mother-id');
+    const motherId = (motherEl && motherEl.value) || null;
+    const spouseId = document.getElementById('field-spouse-id').value || null;
+    const childOrderEl = document.getElementById('field-child-order');
+    const childOrderInput = childOrderEl ? parseInt(childOrderEl.value, 10) : NaN;
     const avatarUrl = (avatarUrlInput && avatarUrlInput.value) || null;
 
-    let personRole = 'member';
-    if (spouseId && !parentId) {
-      personRole = 'spouse_in';
+    if (fatherId === id || motherId === id || spouseId === id) {
+      alert('Không thể chọn chính người này làm cha, mẹ hoặc vợ/chồng.');
+      return;
     }
 
-    const newPerson = {
-      id,
+    const data = window.GiaPha.data;
+    data.relationships = data.relationships || [];
+    const getRel = (pid) => {
+      let r = data.relationships.find((x) => x.personId === pid);
+      if (!r) {
+        r = { personId: pid, fatherId: null, motherId: null, spouseIds: [], childrenIds: [] };
+        data.relationships.push(r);
+      }
+      r.spouseIds = r.spouseIds || [];
+      r.childrenIds = r.childrenIds || [];
+      return r;
+    };
+
+    const people = data.people;
+    const existing = people.find((p) => p.id === id) || null;
+    const hasParent = !!(fatherId || motherId);
+
+    // Thứ tự con: lấy theo ô nhập; nếu bỏ trống thì giữ giá trị cũ, người mới thì xếp cuối hàng anh chị em
+    let childOrder;
+    if (childOrderInput > 0) {
+      childOrder = childOrderInput;
+    } else if (existing && existing.childOrder) {
+      childOrder = existing.childOrder;
+    } else {
+      const parentRel = hasParent ? data.relationships.find((r) => r.personId === (fatherId || motherId)) : null;
+      childOrder = parentRel ? (parentRel.childrenIds || []).filter((cid) => cid !== id).length + 1 : 1;
+    }
+
+    // Chỉ ghi đè các trường có trên form. Các trường khác (role, isFirstBorn, branchName,
+    // deathDateSolar...) của người đã có được giữ nguyên.
+    const formFields = {
       fullName,
       aliasName,
       gender,
@@ -222,66 +302,65 @@ window.GiaPha.memberEditorModule = (function () {
       deathYear,
       deathDateLunar,
       isDeceased,
-      isFirstBorn: false,
-      role: personRole,
-      branchName: null,
-      childOrder: 1,
-      familyTitle: familyTitle || (personRole === 'spouse_in' ? 'Vợ / Chồng' : `Đời thứ ${generation}`),
+      childOrder,
       burialLocation,
       mapsUrl,
       biography,
       avatarUrl
     };
 
-    // 1. Cập nhật vào mảng people
-    const people = window.GiaPha.data.people;
-    const existingIdx = people.findIndex((p) => p.id === id);
-    if (existingIdx >= 0) {
-      people[existingIdx] = Object.assign(people[existingIdx], newPerson);
+    let person;
+    if (existing) {
+      person = Object.assign(existing, formFields);
+      if (familyTitle) person.familyTitle = familyTitle;
     } else {
-      people.push(newPerson);
+      const personRole = (spouseId && !hasParent) ? 'spouse_in' : 'member';
+      person = Object.assign({
+        id,
+        isFirstBorn: false,
+        role: personRole,
+        branchName: null,
+        familyTitle: familyTitle || (personRole === 'spouse_in' ? 'Vợ / Chồng' : `Đời thứ ${generation}`)
+      }, formFields);
+      people.push(person);
     }
-    window.GiaPha.peopleMap.set(id, newPerson);
+    window.GiaPha.peopleMap.set(id, person);
 
-    // 2. Cập nhật quan hệ (relationships)
-    window.GiaPha.data.relationships = window.GiaPha.data.relationships || [];
-    let rel = window.GiaPha.data.relationships.find((r) => r.personId === id);
-    if (!rel) {
-      rel = { personId: id, fatherId: null, motherId: null, spouseIds: [], childrenIds: [] };
-      window.GiaPha.data.relationships.push(rel);
-    }
-
-    if (parentId) {
-      rel.fatherId = parentId;
-      let parentRel = window.GiaPha.data.relationships.find((r) => r.personId === parentId);
-      if (!parentRel) {
-        parentRel = { personId: parentId, fatherId: null, motherId: null, spouseIds: [], childrenIds: [] };
-        window.GiaPha.data.relationships.push(parentRel);
+    // Cập nhật quan hệ cha / mẹ: gỡ khỏi cha mẹ cũ nếu đổi, thêm vào cha mẹ mới
+    const rel = getRel(id);
+    const setParent = (key, newParentId) => {
+      const oldParentId = rel[key];
+      if (oldParentId && oldParentId !== newParentId) {
+        const oldRel = data.relationships.find((r) => r.personId === oldParentId);
+        if (oldRel && oldRel.childrenIds) {
+          // Chỉ gỡ nếu người này không còn là con qua vai trò cha/mẹ còn lại
+          const stillLinked = (key === 'fatherId' ? motherId : fatherId) === oldParentId;
+          if (!stillLinked) oldRel.childrenIds = oldRel.childrenIds.filter((cid) => cid !== id);
+        }
       }
-      if (!parentRel.childrenIds.includes(id)) {
-        parentRel.childrenIds.push(id);
+      rel[key] = newParentId;
+      if (newParentId) {
+        const pRel = getRel(newParentId);
+        if (!pRel.childrenIds.includes(id)) pRel.childrenIds.push(id);
       }
-    }
+    };
+    setParent('fatherId', fatherId);
+    setParent('motherId', motherId);
 
+    // Vợ / chồng: thêm hai chiều, KHÔNG xoá các hôn phối khác đã có
     if (spouseId) {
       if (!rel.spouseIds.includes(spouseId)) rel.spouseIds.push(spouseId);
-      let spouseRel = window.GiaPha.data.relationships.find((r) => r.personId === spouseId);
-      if (spouseRel && !spouseRel.spouseIds.includes(id)) {
-        spouseRel.spouseIds.push(id);
-      }
+      const spouseRel = getRel(spouseId);
+      if (!spouseRel.spouseIds.includes(id)) spouseRel.spouseIds.push(id);
     }
 
-    // 3. Lưu vào LocalStorage
-    try {
-      localStorage.setItem('gia-pha-custom-data', JSON.stringify(window.GiaPha.data));
-    } catch (err) {
-      console.warn('LocalStorage error:', err);
-    }
+    // Lưu vào máy; nếu lỗi thì đã báo, không báo "thành công"
+    const saved = window.GiaPha.dataModule.save();
 
-    // 4. Phát sự kiện cập nhật
-    document.dispatchEvent(new CustomEvent('giapha:data-updated', { detail: window.GiaPha.data }));
+    // Phát sự kiện cập nhật
+    document.dispatchEvent(new CustomEvent('giapha:data-updated', { detail: data }));
 
-    // 5. Cập nhật cây, thống kê, lịch giỗ
+    // Cập nhật cây, thống kê, lịch giỗ
     if (window.GiaPha.dataModule && window.GiaPha.treeModule) {
       const tree = window.GiaPha.dataModule.buildFamilyTree();
       if (tree) window.GiaPha.treeModule.render(tree);
@@ -296,7 +375,7 @@ window.GiaPha.memberEditorModule = (function () {
       if (window.GiaPha.treeModule) window.GiaPha.treeModule.focusNode(id);
     }, 600);
 
-    alert(`✅ Đã lưu thông tin "${fullName}" thành công vào cây phả hệ!`);
+    if (saved) alert(`✅ Đã lưu thông tin "${fullName}" vào cây phả hệ!`);
   }
 
   function openEdit(personId) {
@@ -323,7 +402,11 @@ window.GiaPha.memberEditorModule = (function () {
     if (genderField) genderField.value = person.gender || 'male';
 
     const genField = document.getElementById('field-generation');
+    ensureGenerationOptions(person.generation || 1);
     if (genField) genField.value = String(person.generation || 1);
+
+    const childOrderField = document.getElementById('field-child-order');
+    if (childOrderField) childOrderField.value = person.childOrder || '';
 
     const titleField = document.getElementById('field-family-title');
     if (titleField) titleField.value = person.familyTitle || '';
@@ -367,10 +450,11 @@ window.GiaPha.memberEditorModule = (function () {
 
     // Quan hệ
     const rel = window.GiaPha.dataModule._getRelationship(personId);
-    const selectedFatherId = rel ? (rel.fatherId || rel.motherId) : null;
+    const selectedFatherId = rel ? rel.fatherId : null;
+    const selectedMotherId = rel ? rel.motherId : null;
     const selectedSpouseId = (rel && rel.spouseIds && rel.spouseIds[0]) ? rel.spouseIds[0] : null;
 
-    populateDropdowns(selectedFatherId, selectedSpouseId);
+    populateDropdowns(selectedFatherId, selectedMotherId, selectedSpouseId, personId);
 
     // Đóng drawer chi tiết nếu đang mở
     if (window.GiaPha.memberDetailModule) window.GiaPha.memberDetailModule.close();
@@ -409,12 +493,8 @@ window.GiaPha.memberEditorModule = (function () {
       r.childrenIds = (r.childrenIds || []).filter(cid => cid !== personId);
     });
 
-    // 3. Lưu LocalStorage
-    try {
-      localStorage.setItem('gia-pha-custom-data', JSON.stringify(window.GiaPha.data));
-    } catch (err) {
-      console.warn('LocalStorage error:', err);
-    }
+    // 3. Lưu vào máy (nếu lỗi đã báo cho người dùng)
+    const saved = window.GiaPha.dataModule.save();
 
     // 4. Cập nhật UI
     if (window.GiaPha.memberDetailModule) window.GiaPha.memberDetailModule.close();
@@ -425,7 +505,7 @@ window.GiaPha.memberEditorModule = (function () {
     if (window.GiaPha.dashboardModule) window.GiaPha.dashboardModule.updateStats();
     if (window.GiaPha.memorialModule) window.GiaPha.memorialModule.buildMemorialList();
 
-    alert(`✅ Đã xóa thành viên "${person.fullName}" khỏi cây phả hệ!`);
+    if (saved) alert(`✅ Đã xóa thành viên "${person.fullName}" khỏi cây phả hệ!`);
   }
 
   function downloadCurrentJSON() {
@@ -440,6 +520,36 @@ window.GiaPha.memberEditorModule = (function () {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  }
+
+  function handleImportJSON(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ''; // cho phép chọn lại cùng file
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function (event) {
+      let imported;
+      try {
+        imported = JSON.parse(event.target.result);
+      } catch (err) {
+        alert('❌ File không đúng định dạng JSON.');
+        return;
+      }
+      if (!window.GiaPha.dataModule.isValidData(imported)) {
+        alert('❌ File không phải dữ liệu gia phả (thiếu danh sách "people" hoặc "relationships").');
+        return;
+      }
+      const ok = confirm(`Nhập file "${file.name}" (${imported.people.length} người)?\n\n` +
+        'Dữ liệu hiện tại trên máy này sẽ được THAY THẾ. Nên bấm "Tải file data.json" để sao lưu trước.');
+      if (!ok) return;
+
+      if (window.GiaPha.dataModule.replaceData(imported)) {
+        alert('✅ Đã nhập dữ liệu. Trang sẽ tải lại.');
+        location.reload();
+      }
+    };
+    reader.readAsText(file, 'utf-8');
   }
 
   return { init, openNew, openEdit, deleteMember, close, downloadCurrentJSON };
