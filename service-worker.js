@@ -1,100 +1,97 @@
-const CACHE_NAME = 'gia-pha-v1';
+// Mỗi lần đổi code hoặc dữ liệu, tăng số phiên bản này để máy người dùng bỏ bộ nhớ đệm cũ.
+const CACHE_VERSION = 'v2';
+const CACHE_NAME = 'gia-pha-' + CACHE_VERSION;
+
+// File của app (cùng tên miền) được lưu sẵn để mở khi không có mạng
 const PRECACHE_ASSETS = [
-    './index.html', 
-    './css/main.css', 
-    './css/theme-traditional.css', 
-    './css/theme-modern.css', 
-    './css/tree.css', 
-    './css/components.css', 
-    './js/app.js', 
-    './js/data.js', 
-    './js/theme.js', 
-    './js/dashboard.js', 
-    './js/tree.js', 
-    './js/member-detail.js', 
-    './js/memorial.js', 
-    './js/lunar-calendar.js', 
-    './js/export.js', 
-    './js/pwa.js', 
-    './data/data.json'
+    './',
+    './index.html',
+    './manifest.json',
+    './css/main.css',
+    './css/theme-traditional.css',
+    './css/theme-modern.css',
+    './css/tree.css',
+    './css/components.css',
+    './js/app.js',
+    './js/data.js',
+    './js/theme.js',
+    './js/dashboard.js',
+    './js/tree.js',
+    './js/member-detail.js',
+    './js/memorial.js',
+    './js/family-history.js',
+    './js/member-editor.js',
+    './js/lunar-calendar.js',
+    './js/export.js',
+    './js/pwa.js',
+    './data/data.json',
+    './assets/icons/favicon.svg',
+    './assets/icons/icon-192.png',
+    './assets/icons/icon-512.png'
 ];
 
-// Lắng nghe sự kiện install để pre-cache các tài nguyên quan trọng
+// Thư viện tải từ CDN (D3, html2canvas, jsPDF): lưu lại sau lần tải đầu để vẽ cây khi mất mạng
+const CDN_HOSTS = ['d3js.org', 'cdnjs.cloudflare.com'];
+
 self.addEventListener('install', event => {
     event.waitUntil(
         caches.open(CACHE_NAME)
-            .then(cache => {
-                console.log('Opened cache');
-                return cache.addAll(PRECACHE_ASSETS);
-            })
+            .then(cache => cache.addAll(PRECACHE_ASSETS))
             .then(() => self.skipWaiting())
     );
 });
 
-// Lắng nghe sự kiện activate để dọn dẹp cache cũ
+// Xoá bộ nhớ đệm của các phiên bản cũ
 self.addEventListener('activate', event => {
     event.waitUntil(
-        caches.keys().then(cacheNames => {
-            return Promise.all(
-                cacheNames.map(cacheName => {
-                    if (cacheName !== CACHE_NAME) {
-                        console.log('Deleting old cache:', cacheName);
-                        return caches.delete(cacheName);
-                    }
-                })
-            );
-        }).then(() => self.clients.claim())
+        caches.keys().then(names => Promise.all(
+            names.filter(name => name.startsWith('gia-pha-') && name !== CACHE_NAME)
+                 .map(name => caches.delete(name))
+        )).then(() => self.clients.claim())
     );
 });
 
-// Lắng nghe sự kiện fetch để áp dụng các chiến lược cache
-self.addEventListener('fetch', event => {
-    const url = new URL(event.request.url);
-    
-    // Bỏ qua các request không phải GET
-    if (event.request.method !== 'GET') return;
+function putInCache(request, response) {
+    const copy = response.clone();
+    caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+}
 
-    // Chiến lược Network-first (với cache fallback) cho index.html để luôn có phiên bản mới nhất
-    if (url.pathname.endsWith('index.html') || url.pathname === '/' || url.pathname.endsWith('/')) {
+self.addEventListener('fetch', event => {
+    const request = event.request;
+    if (request.method !== 'GET') return;
+
+    const url = new URL(request.url);
+
+    // File của app: lấy bản mới từ mạng trước, mất mạng thì dùng bản đã lưu.
+    // Nhờ vậy sửa code hoặc data.json xong là máy người dùng thấy ngay.
+    if (url.origin === self.location.origin) {
         event.respondWith(
-            fetch(event.request)
-                .then(networkResponse => {
-                    return caches.open(CACHE_NAME).then(cache => {
-                        cache.put(event.request, networkResponse.clone());
-                        return networkResponse;
-                    });
+            fetch(request)
+                .then(response => {
+                    if (response && response.ok) putInCache(request, response);
+                    return response;
                 })
-                .catch(() => {
-                    return caches.match(event.request);
-                })
+                .catch(() => caches.match(request, { ignoreSearch: true })
+                    .then(cached => {
+                        if (cached) return cached;
+                        if (request.mode === 'navigate') return caches.match('./index.html');
+                        return Response.error();
+                    }))
         );
         return;
     }
 
-    // Chiến lược Cache-first (với network fallback) cho CSS, JS, images, fonts, và JSON data
-    event.respondWith(
-        caches.match(event.request)
-            .then(cachedResponse => {
-                if (cachedResponse) {
-                    return cachedResponse;
-                }
-                
-                return fetch(event.request).then(networkResponse => {
-                    // Cache lại response mới nếu hợp lệ
-                    if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
-                        return networkResponse;
-                    }
-                    
-                    const responseToCache = networkResponse.clone();
-                    caches.open(CACHE_NAME).then(cache => {
-                        cache.put(event.request, responseToCache);
-                    });
-                    
-                    return networkResponse;
-                }).catch(error => {
-                    console.error('Fetch failed:', error);
-                    // Có thể trả về trang offline custom nếu cần ở đây
+    // Thư viện CDN: dùng bản đã lưu nếu có, chưa có thì tải và lưu lại
+    if (CDN_HOSTS.includes(url.hostname)) {
+        event.respondWith(
+            caches.match(request).then(cached => {
+                if (cached) return cached;
+                return fetch(request).then(response => {
+                    // Với CDN, response.type là 'cors' hoặc 'opaque'; vẫn lưu được
+                    if (response && (response.ok || response.type === 'opaque')) putInCache(request, response);
+                    return response;
                 });
             })
-    );
+        );
+    }
 });
